@@ -44,7 +44,7 @@ export async function listUsers(user) {
 // Sessions of the last 24 hours (and any still open). Ended: signed out, logged out, a new password, the login
 // switched off, or simply expired.
 export async function listSessions(user, { hours = 24 } = {}) {
-  const rows = await q(`SELECT s.id, s.employee_id, e.full_name, e.employee_no, e.role, s.started_at, s.last_seen, s.expires_at, s.ip, s.user_agent,
+  const rows = await q(`SELECT s.id, s.employee_id, e.full_name, e.employee_no, e.role, s.started_at, s.last_seen, s.expires_at, s.ip, s.user_agent, s.via,
       s.ended_at, s.ended_reason, b.full_name AS ended_by,
       (s.v <> e.token_version) AS replaced, e.login_disabled, e.active
     FROM sessions s JOIN employees e ON e.id = s.employee_id LEFT JOIN employees b ON b.id = s.ended_by
@@ -56,7 +56,8 @@ export async function listSessions(user, { hours = 24 } = {}) {
     const state = ended ? 'ended' : now - new Date(s.last_seen) <= ACTIVE_MIN * 60000 ? 'active' : 'idle';
     return {
       id: s.id, employee_id: s.employee_id, full_name: s.full_name, employee_no: s.employee_no, role: s.role, ip: s.ip,
-      device: describeAgent(s.user_agent), desktop_app: /TradeEthiopiaAttendanceDesktop\//.test(s.user_agent || ''),
+      // Sessions the HR portal opened say so (single sign-on: inside the portal, or in a new tab from it).
+      device: describeAgent(s.user_agent) + (s.via === 'sso-embed' ? ' · inside the HR portal' : s.via === 'sso-tab' ? ' · from the HR portal' : ''), desktop_app: /TradeEthiopiaAttendanceDesktop\//.test(s.user_agent || ''),
       started_at: s.started_at, last_seen: s.last_seen, state, ended, ended_at: s.ended_at, ended_by: s.ended_by,
       can_end: !ended && !(s.role === 'admin' && user.role !== 'admin'),
     };

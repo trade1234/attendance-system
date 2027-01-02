@@ -9,10 +9,10 @@ export const SESSION_KEEP_DAYS = 30;
 export const tokenHash = token => crypto.createHash('sha256').update(String(token)).digest('hex');
 const agentOf = req => String(req.headers['user-agent'] || '').slice(0, 400) || null;
 
-// At login: the new token's session starts now.
-export async function startSession(token, user, payload, req) {
-  await q(`INSERT INTO sessions (token_hash, employee_id, v, expires_at, ip, user_agent) VALUES ($1,$2,$3,to_timestamp($4),$5,$6)
-    ON CONFLICT (token_hash) DO NOTHING`, [tokenHash(token), user.id, payload.v || 0, payload.exp || null, req.ip || null, agentOf(req)]);
+// At login: the new token's session starts now. via: 'password', or 'sso-embed' / 'sso-tab' from the HR portal.
+export async function startSession(token, user, payload, req, { via = 'password', apiKeyId = null } = {}) {
+  await q(`INSERT INTO sessions (token_hash, employee_id, v, expires_at, ip, user_agent, via, api_key_id) VALUES ($1,$2,$3,to_timestamp($4),$5,$6,$7,$8)
+    ON CONFLICT (token_hash) DO NOTHING`, [tokenHash(token), user.id, payload.v || 0, payload.exp || null, req.ip || null, agentOf(req), via, apiKeyId]);
 }
 
 // On a request (auth): `row` is what auth read with the user (session id and last_seen, or nothing yet).

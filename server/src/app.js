@@ -12,6 +12,9 @@ import { initDb } from './db.js';
 import { tick } from './jobs.js';
 import { once } from './once.js';
 import { headers, noStore, apiLimiter, errorHandler } from './security.js';
+import { v1, publicBase } from './v1.js';
+import { embedPage, embedQuery } from './embed.js';
+import { spec, docsHtml } from './openapi.js';
 
 checkConfig();
 
@@ -43,4 +46,17 @@ app.use('/hik', express.text({ type: '*/*', limit: '10mb' }), hik);
 app.use(['/api/punches/import', '/api/employees/import'], express.json({ limit: '5mb' }));
 // A leave document is at most 3 MB, about 4 MB once written as text (Vercel takes 4.5 MB per request).
 app.use(/^\/api\/leave\/requests\/\d+\/attachments$/, express.json({ limit: '5mb' }));
+// The HR portal (docs/HR-PORTAL-INTEGRATION.md):
+// - /embed/... is the attendance app for inside the portal's iframe. Only these pages may be framed, and only by the
+//   portal addresses IT entered (IT > API keys); every other page keeps frame-ancestors 'none'.
+// - /api/v1 is the read-only API for the portal's server (API keys, own error format, own per-key limit and log).
+// - /api/docs and /api/v1/openapi.json describe it; they hold no data.
+app.use(embedQuery);
+app.get(['/embed', '/embed/*'], embedPage);
+app.get('/api/docs', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type('html').send(docsHtml(publicBase(req)));
+});
+app.get('/api/v1/openapi.json', (req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.json(spec(publicBase(req))); });
+app.use('/api/v1', noStore, v1);
 app.use('/api', noStore, apiLimiter, express.json({ limit: '200kb' }), once, api);

@@ -20,6 +20,7 @@ import { monthWorkbook, personPdf, summaryPdf, monthTitle } from './monthExport.
 import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam, readCookie, COOKIE } from './security.js';
 import jwt from 'jsonwebtoken';
 import { startSession, endSessionByToken } from './sessions.js';
+import { SCOPES, RATE_PER_MIN, CALLS_KEEP_DAYS, listKeys, createKey, revokeKey, keyCalls, portalSettings, setPortalOrigins } from './apikeys.js';
 
 export const api = express.Router();
 export const iclock = express.Router();
@@ -144,6 +145,38 @@ api.post('/auth/logout', wrap(async (req, res) => {
   if (token) await endSessionByToken(token).catch(() => {});
   clearSessionCookie(req, res);
   res.json({ ok: true });
+}));
+
+// Single sign-on from the HR portal. The portal's server asked for a one-time link (POST /api/v1/sso/session, v1.js);
+// the person's browser opened it, and the screen (/sso, or /embed/sso inside the portal) sends the code here.
+// - One use, 60 seconds; the person must still be active and their login on; the portal's key must not be revoked.
+// - The person gets their OWN role from this system, never one the portal chooses.
+// - Inside the portal (embed) the session is a token the screen keeps for that tab only (sessionStorage), because
+//   browsers refuse cookies to a site shown inside another site. It lasts EMBED_HOURS; the portal opens a fresh
+//   link when it runs out. In a new tab (tab) it is the usual cookie, exactly like a password login.
+export const EMBED_HOURS = 2;
+api.post('/auth/sso', loginLimiter, wrap(async (req, res) => {
+  const code = typeof req.body.code === 'string' ? req.body.code.trim() : '';
+  const gone = 'This sign-in link has expired or was already used. Open Attendance again from the HR portal.';
+  const used = code && /^[A-Za-z0-9_-]{20,100}$/.test(code) ? await q1(`UPDATE sso_codes SET used_at = now(), used_ip = $2
+    WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING *`, [crypto.createHash('sha256').update(code).digest('hex'), req.ip]) : null;
+  if (!used) {
+    await audit(null, 'login-failed', 'sso', null, null, { ip: req.ip, why: 'link expired, already used or unknown' });
+    fail(401, gone);
+  }
+  const key = used.key_id && await q1('SELECT id, name, prefix, revoked_at FROM api_keys WHERE id = $1', [used.key_id]);
+  const u = await q1('SELECT * FROM employees WHERE id = $1', [used.employee_id]);
+  const refuse = async (status, why, message) => { await audit(u, 'login-failed', 'employee', u?.id, null, { ip: req.ip, via: 'sso-' + used.mode, why }); fail(status, message); };
+  if (!key || key.revoked_at) await refuse(401, 'portal key revoked', 'The HR portal may no longer sign people in (its key was revoked). Ask IT.');
+  if (!u || !u.active) await refuse(403, 'inactive', 'Your account is not active in the attendance system. Ask HR.');
+  if (u.login_disabled) await refuse(403, 'login switched off', LOGIN_OFF);
+  const via = 'sso-' + used.mode;
+  const token = sign(u, { sso: true, ...(used.mode === 'embed' ? { hours: EMBED_HOURS } : {}) });
+  await startSession(token, u, jwt.decode(token), req, { via, apiKeyId: key.id });
+  await audit(u, 'login', 'employee', u.id, null, { ip: req.ip, via, api_key: key.name });
+  const user = { id: u.id, full_name: u.full_name, role: u.role, employee_no: u.employee_no, must_change_password: false };
+  if (used.mode === 'tab') { setSessionCookie(req, res, token); return res.json({ user, return_to: used.return_to }); }
+  res.json({ token, expires_in: EMBED_HOURS * 3600, user, return_to: used.return_to });
 }));
 
 api.use(auth);
@@ -581,6 +614,14 @@ api.put('/settings', STAFF, wrap(async (req, res) => {
   res.json(await getSettings());
 }));
 api.get('/devices', TECH, wrap(async (req, res) => res.json(await devicesHealth())));
+// ---------- API keys and the HR portal's address (IT admin and administrator only) ----------
+api.get('/api-keys', TECH, wrap(async (req, res) => res.json({
+  keys: await listKeys(), scopes: SCOPES, portal: await portalSettings(), rate_per_min: RATE_PER_MIN, calls_keep_days: CALLS_KEEP_DAYS,
+})));
+api.post('/api-keys', TECH, wrap(async (req, res) => res.json(await createKey(req.user, req.body))));
+api.post('/api-keys/:id/revoke', TECH, wrap(async (req, res) => res.json(await revokeKey(req.user, req.params.id))));
+api.get('/api-keys/:id/calls', TECH, wrap(async (req, res) => res.json(await keyCalls(req.params.id, { page: req.query.page }))));
+api.put('/api-keys/portal', TECH, wrap(async (req, res) => res.json(await setPortalOrigins(req.user, req.body))));
 // ---------- User management and Monitor (IT admin and administrator only) ----------
 api.get('/users', TECH, wrap(async (req, res) => res.json(await listUsers(req.user))));
 api.get('/monitor', TECH, wrap(async (req, res) => res.json(await monitor(req.user))));

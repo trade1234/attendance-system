@@ -45,3 +45,12 @@
   .it-table td.it-empty { justify-content: center; }
   .it-actions { justify-content: flex-end; }
 }
+
+/* API keys page */
+.it-scopes { border: 1px solid var(--line); border-radius: 12px; padding: .6rem .9rem .8rem; display: grid; gap: .45rem; }
+.it-scopes legend { font-weight: 650; padding: 0 .3rem; display: flex; gap: .6rem; align-items: center; }
+.it-scopes .check span { display: flex; flex-direction: column; }
+.it-scopes .check small { color: var(--soft); }
+.it-scope-list { display: flex; flex-wrap: wrap; gap: .25rem; }
+.it-scope-list span { background: var(--surface-2); border-radius: 6px; padding: .05rem .4rem; font-size: .78rem; }
+.it-portal { max-width: 40rem; }

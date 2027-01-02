@@ -1,6 +1,6 @@
 // Screens for the HR workflow: permissions, leave documents, overtime, standing in, employee import, Ethiopian holidays.
 import { useState } from 'react';
-import { api, useLoad, usePrefs, Chip, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, Icon } from '../lib.jsx';
+import { api, useLoad, usePrefs, Chip, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, Icon, authHeaders } from '../lib.jsx';
 
 const clock = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 const fileSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
@@ -123,7 +123,7 @@ export function ImportEmployees({ onClose, onDone }) {
     return { csv: file ? await file.text() : csv, ...extra };
   };
   const send = dry => act.run(async () => {
-    const res = await fetch('/api/employees/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(await body({ dry_run: dry })) });
+    const res = await fetch('/api/employees/import', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(await body({ dry_run: dry })) });
     const data = await res.json().catch(() => ({}));
     if (data.rows) setReport(data); else setReport(null);
     if (!res.ok && !data.rows) throw new Error(data.error || 'The table could not be read');
