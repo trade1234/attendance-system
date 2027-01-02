@@ -433,3 +433,23 @@ main.login { padding: 0; }
 .side-clock .zone i { width: .42rem; height: .42rem; border-radius: 50%; background: #5ee0ad; flex: none; }
 .side-clock .here { margin-top: .2rem; font-size: .66rem; color: var(--side-soft); opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 900px) { .side-clock { display: none; } }
+
+/* ---------- Inside the HR portal (/embed/…): no sidebar, no logo, one compact menu row ---------- */
+.shell.embed { display: block; min-height: 100vh; }
+.shell.embed .topbar, .shell.embed aside { display: none; }
+.embed-bar { position: sticky; top: 0; z-index: 8; display: flex; align-items: center; gap: .75rem; padding: .35rem clamp(.5rem, 2vw, 1.25rem);
+  background: var(--surface); border-bottom: 1px solid var(--line); }
+.embed-nav { flex: 1; min-width: 0; display: flex; gap: .15rem; overflow-x: auto; scrollbar-width: thin; }
+.embed-nav a { display: flex; align-items: center; gap: .4rem; padding: .45rem .7rem; border-radius: 9px; white-space: nowrap; color: var(--ink); text-decoration: none; font-weight: 550; font-size: .9rem; }
+.embed-nav a svg.i { color: var(--soft); width: 1.05rem; height: 1.05rem; }
+.embed-nav a:hover { background: var(--surface-2); }
+.embed-nav a.active { background: var(--brand-wash); color: var(--brand); font-weight: 650; }
+.embed-nav a.active svg.i { color: var(--brand); }
+.embed-nav .count { background: #f2b43a; color: #2b1d00; font-size: .7rem; font-weight: 750; border-radius: 99px; padding: 0 .35rem; }
+.embed-tools { display: flex; align-items: center; gap: .25rem; flex: none; }
+.embed-who { display: flex; flex-direction: column; text-align: right; font-weight: 600; font-size: .85rem; line-height: 1.15; max-width: 12rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: .25rem; }
+.embed-who small { color: var(--soft); font-weight: 500; }
+.shell.embed main { padding: 1.25rem clamp(.75rem, 3vw, 2rem) 3rem; }
+.embed-ended { text-align: center; padding: 2rem; }
+.embed-ended h2 { color: var(--ink); margin-bottom: .4rem; }
+@media (max-width: 640px) { .embed-who { display: none; } .embed-nav a { padding: .45rem .55rem; } }

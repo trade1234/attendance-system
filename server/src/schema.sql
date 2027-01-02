@@ -259,3 +259,29 @@ CREATE INDEX IF NOT EXISTS audit_log_login ON audit_log (user_id, created_at DES
 ALTER TABLE relay_reports ADD COLUMN IF NOT EXISTS relay_ip text;
 ALTER TABLE relay_reports ADD COLUMN IF NOT EXISTS reader_model text;
 ALTER TABLE relay_reports ADD COLUMN IF NOT EXISTS reader_serial text;
+
+-- ===== HR portal integration (Jan 2027) =====
+-- API keys for other company systems (the HR portal): server-to-server, read-only data plus "sso:create".
+-- Only the key's SHA-256 is stored; the key itself is shown once when it is made. `prefix` is its first
+-- characters, so IT can tell keys apart without seeing them.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id serial PRIMARY KEY, name text NOT NULL, prefix text NOT NULL, key_hash text NOT NULL UNIQUE,
+  scopes text[] NOT NULL DEFAULT '{}', allowed_ips text[] NOT NULL DEFAULT '{}',
+  created_by int REFERENCES employees, created_at timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz, last_used_ip text,
+  revoked_at timestamptz, revoked_by int REFERENCES employees);
+-- Every call made with a key (also refused ones), kept 90 days. The per-minute limit is counted here, so it holds
+-- across every running copy of the app (Vercel runs several).
+CREATE TABLE IF NOT EXISTS api_calls (
+  id bigserial PRIMARY KEY, key_id int REFERENCES api_keys ON DELETE CASCADE, at timestamptz NOT NULL DEFAULT now(),
+  method text NOT NULL, path text NOT NULL, status int NOT NULL, ip text, ms int, error text);
+CREATE INDEX IF NOT EXISTS api_calls_key_at ON api_calls (key_id, at DESC);
+CREATE INDEX IF NOT EXISTS api_calls_at ON api_calls (at);
+-- Single sign-on links from the HR portal: one use, 60 seconds. Only the code's SHA-256 is stored.
+CREATE TABLE IF NOT EXISTS sso_codes (
+  id bigserial PRIMARY KEY, code_hash text NOT NULL UNIQUE, employee_id int NOT NULL REFERENCES employees ON DELETE CASCADE,
+  key_id int REFERENCES api_keys ON DELETE SET NULL, mode text NOT NULL CHECK (mode IN ('embed', 'tab')), return_to text,
+  created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, used_at timestamptz, used_ip text);
+-- How a session was opened: 'password' (the login screen) or 'sso-embed' / 'sso-tab' (from the HR portal).
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS via text NOT NULL DEFAULT 'password';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS api_key_id int REFERENCES api_keys ON DELETE SET NULL;

@@ -8,6 +8,50 @@ export const store = {
 // "signedIn" only remembers that a session was open, to show the login screen when it ends.
 store.set('token', null);   // left by earlier versions
 
+// ---------- Inside the HR portal (/embed/…) ----------
+// The same app, shown in the HR portal's iframe. Browsers do not send this site's cookies to a page shown inside
+// another site (third-party cookies), so there the session is a short-lived token (2 hours) that the portal's
+// sign-on link gave this tab. It is kept in sessionStorage: this tab only, gone when the tab closes, and sent as
+// "Authorization: Bearer". The normal site and the desktop app keep the cookie and never use this.
+export const EMBED = typeof window !== 'undefined' && /^\/embed(\/|$)/.test(window.location.pathname);
+const tab = {
+  get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch { /* storage unavailable */ } },
+};
+export const embedToken = { get: () => (EMBED ? tab.get('te_embed_token') : null), set: v => tab.set('te_embed_token', v) };
+export const authHeaders = () => { const t = embedToken.get(); return t ? { Authorization: 'Bearer ' + t } : {}; };
+// Tell the portal around us what happened: te:ready, te:session-expired, te:logout. The messages carry no data,
+// so any parent may read them ('*'); the portal checks that they come from this site's address.
+export function tellPortal(type) { if (EMBED && window.parent !== window) window.parent.postMessage({ source: 'trade-ethiopia-attendance', type }, '*'); }
+// Downloads (Excel, PDF, leave documents) are plain links to /api/…, which a page inside the portal cannot open
+// with its cookie. Inside the portal they are fetched with the token and saved from memory instead.
+export function embedDownloads() {
+  if (!EMBED) return;
+  document.addEventListener('click', async e => {
+    const a = e.target.closest?.('a[href^="/api/"]');
+    if (!a || e.defaultPrevented || e.button !== 0) return;
+    e.preventDefault();
+    try {
+      const res = await fetch(a.getAttribute('href'), { headers: authHeaders() });
+      if (res.status === 401) return endEmbed();
+      if (!res.ok) throw new Error();
+      const name = /filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(res.headers.get('content-disposition') || '')?.[1];
+      const url = URL.createObjectURL(await res.blob()), link = document.createElement('a');
+      link.href = url; link.download = name ? decodeURIComponent(name) : '';
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch { window.alert('The file could not be downloaded. Check the connection and try again.'); }
+  });
+}
+// The session inside the portal ended (expired, signed out by IT or by the portal): forget it, tell the portal, and
+// show "open Attendance again from the HR portal" (App.jsx), never our own login screen.
+export function endEmbed(type = 'te:session-expired') {
+  const had = !!embedToken.get();
+  embedToken.set(null);
+  if (had) tellPortal(type);
+  window.dispatchEvent(new Event('te-embed-ended'));
+}
+
 // ---------- Talking to the server, on a good or a bad connection ----------
 // Every request has a time limit, so a page never waits for ever on a dead line: reading 20 s, saving 30 s
 // (more for a large upload). A request that gets no answer (no connection, time limit) is a NetError; the
@@ -52,7 +96,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   try {
     res = await fetch('/api' + path, {
       method, credentials: 'same-origin', signal: ctl.signal, body: text,
-      headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) },
+      headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(key ? { 'Idempotency-Key': key } : {}) },
     });
   } catch {
     if (key) unanswered.set(same, key);
@@ -65,7 +109,8 @@ export async function api(path, { method = 'GET', body } = {}) {
   conn.lastOk = Date.now();
   setConn(conn.pending.size && [...conn.pending.values()].some(t => Date.now() - t > 6000) ? 'slow' : 'ok');
   if (key && res.status >= 500) unanswered.set(same, key); else if (key) unanswered.delete(same);
-  if (res.status === 401 && path !== '/auth/login' && store.get('signedIn')) { store.set('signedIn', null); window.location.reload(); }
+  if (res.status === 401 && EMBED && path !== '/auth/sso') endEmbed();
+  else if (res.status === 401 && path !== '/auth/login' && path !== '/auth/sso' && store.get('signedIn')) { store.set('signedIn', null); window.location.reload(); }
   const json = (res.headers.get('content-type') || '').includes('application/json');
   const data = json ? await res.json().catch(() => ({})) : {};
   if (!res.ok) throw new Error(data.error ? (write && res.status >= 500 ? `Not saved: ${data.error} Try again.` : data.error) : res.status === 404
@@ -197,14 +242,21 @@ export function PrefsProvider({ children }) {
   // few Amharic words (the language button, the Ethiopian clock) use the font the computer already has.
   useEffect(() => { if (lang === 'am') import('@fontsource-variable/noto-sans-ethiopic'); }, [lang]);
   // Theme: 'light' or 'dark' when chosen, otherwise follow the device.
-  const [theme, setThemeState] = useState(store.get('theme', ''));
+  // Inside the portal, ?theme=light|dark (from the sign-on link) matches the portal; it is kept for this tab only and
+  // never changes the person's own choice on the normal site.
+  const [theme, setThemeState] = useState(() => {
+    if (!EMBED) return store.get('theme', '');
+    const asked = new URLSearchParams(window.location.search).get('theme');
+    if (asked === 'light' || asked === 'dark') tab.set('te_embed_theme', asked);
+    return tab.get('te_embed_theme') || store.get('theme', '');
+  });
   useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
   // Follow the device live when no theme is chosen (for example when the phone switches to dark at night).
   const media = typeof matchMedia !== 'undefined' ? matchMedia('(prefers-color-scheme: dark)') : null;
   const [deviceDark, setDeviceDark] = useState(!!media?.matches);
   useEffect(() => { if (!media) return; const on = e => setDeviceDark(e.matches); media.addEventListener('change', on); return () => media.removeEventListener('change', on); }, []);
   const isDark = theme ? theme === 'dark' : deviceDark;
-  const setTheme = v => { store.set('theme', v || null); setThemeState(v || ''); };   // 'light', 'dark' or '' for the device
+  const setTheme = v => { EMBED ? tab.set('te_embed_theme', v || null) : store.set('theme', v || null); setThemeState(v || ''); };   // 'light', 'dark' or '' for the device
   const toggleTheme = () => setTheme(isDark ? 'light' : 'dark');
   const t = s => (lang === 'am' && AM[s]) || s;
   const fmtDate = iso => {

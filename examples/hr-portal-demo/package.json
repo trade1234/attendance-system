@@ -1,0 +1,8 @@
+{
+  "name": "hr-portal-demo",
+  "private": true,
+  "description": "Example HR portal that uses the Trade Ethiopia attendance system: API, single sign-on, iframe and new tab.",
+  "type": "module",
+  "engines": { "node": ">=20.6" },
+  "scripts": { "start": "node --env-file=.env server.js" }
+}

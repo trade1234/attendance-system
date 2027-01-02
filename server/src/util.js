@@ -31,7 +31,9 @@ export const parseLocal = s => {
 export const SECRET = config.jwtSecret;
 // `v` is the person's session number: it goes up when their password changes, which ends every older session.
 // jwtid: each token is unique, so two logins in the same second are two sessions (sessions.js), not one.
-export const sign = u => jwt.sign({ id: u.id, v: u.token_version || 0 }, SECRET, { algorithm: 'HS256', expiresIn: `${config.sessionHours}h`, jwtid: crypto.randomUUID() });
+// sso: the session was opened by the HR portal (single sign-on, v1.js), which has already checked who the person is.
+export const sign = (u, { sso = false, hours = config.sessionHours } = {}) =>
+  jwt.sign({ id: u.id, v: u.token_version || 0, ...(sso ? { sso: 1 } : {}) }, SECRET, { algorithm: 'HS256', expiresIn: `${hours}h`, jwtid: crypto.randomUUID() });
 
 export class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 export const fail = (status, message) => { throw new HttpError(status, message); };
@@ -57,6 +59,9 @@ export const auth = wrap(async (req, res, next) => {
   await touchSession(token, payload, u, req);
   req.sessionId = u.session_id || null;
   for (const k of ['token_version', 'login_disabled', 'session_id', 'session_seen', 'session_ended']) delete u[k];
+  // Signed in by the HR portal: the portal is where this person logs in, so a temporary password here (one they may
+  // never use) does not stop them. If they ever log in here with it directly, they still have to choose their own.
+  if (payload.sso) { u.must_change_password = false; u.via_portal = true; }
   // FR-02: with a temporary password, the only thing a user may do is choose their own.
   if (u.must_change_password && !['/me', '/auth/change-password'].includes(req.path))
     fail(403, 'Choose your own password first');

@@ -30,11 +30,21 @@ let recent = addDays(today, -1); while (!isWork(recent)) recent = addDays(recent
 // so the Monday and the days used after it (up to nm + 8) must stay inside the current year: a week or more ahead
 // when that fits, otherwise (the last days of December) a Monday early in this year, outside last month's test data.
 const inYear = d => d.slice(0, 4) === today.slice(0, 4) && addDays(d, 8).slice(0, 4) === today.slice(0, 4);
-// Permissions are not counted per year, but must be between a week ago and two months ahead: they keep the Monday a week ahead.
-let wk = addDays(today, 7); while (wd(wk) !== 1) wk = addDays(wk, 1);
+// The checks use the Monday and the days up to 8 after it as working days, so none of them may be a public holiday
+// (for example Genna on 7 January or Timkat on 19 January, which fell on the permission day from 5 January 2027).
+const { ethiopianHolidays: holidaysOf } = await import('../src/holidays.js');
+const y0 = +today.slice(0, 4), holiday = new Set([y0 - 1, y0, y0 + 1].flatMap(y => holidaysOf(y).map(h => h.date)));
+const clear = d => [...Array(9).keys()].every(i => !holiday.has(addDays(d, i)));
+// Permissions are not counted per year, but must be between a week ago and two months ahead: they keep a Monday a week or more ahead.
+let wk = addDays(today, 7); while (wd(wk) !== 1 || !clear(wk)) wk = addDays(wk, 1);
 let nm = wk;
-if (!inYear(nm)) { nm = today.slice(0, 4) + '-01-05'; while (wd(nm) !== 1 || nm.slice(0, 7) === PM || addDays(nm, 8).slice(0, 7) === PM) nm = addDays(nm, 1); }
+if (!inYear(nm)) { nm = today.slice(0, 4) + '-01-05'; while (wd(nm) !== 1 || nm.slice(0, 7) === PM || addDays(nm, 8).slice(0, 7) === PM || !clear(nm)) nm = addDays(nm, 1); }
 if (!inYear(nm)) throw new Error('No Monday for the leave checks inside ' + today.slice(0, 4));
+// Leave balances are per calendar year, so every balance check names the year its own days are in, never "this year":
+// - NY: the half day requested on the Monday (nm .. nm + 8 is inside one year, see above);
+// - PY: the half days HR records on last month's working days (one month, so one year). In January PY is last year.
+const NY = nm.slice(0, 4), PY = PM.slice(0, 4);
+const annualBalance = (tk, year) => call('GET', `/api/leave/balances?year=${year}`, null, tk).then(x => x.list.find(b => b.leave_type_id === annual));
 
 // ---------- Ethiopian calendar (no server needed) ----------
 const { ethiopianToGregorian, orthodoxEaster, ethiopianHolidays } = await import('../src/holidays.js');
@@ -100,7 +110,7 @@ check('half must be the morning or the afternoon', r.status === 400, r);
 r = await call('POST', '/api/leave/requests', { leave_type_id: annual, start_date: nm, end_date: nm, half: 'pm', reason: 'Bank' }, abelTk);
 check('half a day of leave counts as 0.5 day', r.days === 0.5 && r.status === 'pending', r);
 const halfReq = r.id;
-r = (await call('GET', '/api/leave/balances', null, abelTk)).list.find(x => x.leave_type_id === annual);
+r = await annualBalance(abelTk, NY);
 check('the balance shows half a day waiting', r.pending === 0.5 && r.remaining === 15.5, r);
 // HR writes down half days already taken last month, then the punches arrive.
 const rec = (id, date, half) => call('POST', '/api/leave/requests', { employee_id: id, leave_type_id: annual, start_date: date, end_date: date, half });
@@ -115,7 +125,7 @@ check('morning off but arrives 14:00: late by 30 minutes against the afternoon s
 await call('POST', '/api/attendance/reprocess', { from: pw[0], to: pw[4] });
 a = await day(abel.id, pw[3]);
 check('half-day leave and no punch at all: absent for the other half', a.status === 'absent' && a.leave_part === 0.5, a);
-r = (await call('GET', '/api/leave/balances', null, abelTk)).list.find(x => x.leave_type_id === annual);
+r = await annualBalance(abelTk, PY);
 check('two recorded half days use one day of the balance', r.used === 1, r);
 // Full leave and holidays against attendance (unchanged rules, checked here with the new ones beside them).
 await call('POST', '/api/leave/requests', { employee_id: sara.id, leave_type_id: annual, start_date: pw[6], end_date: pw[6] });
@@ -221,8 +231,10 @@ check('the employee sees who stands in', r.names.join(' | ') === 'Hana Superviso
 r = await call('GET', '/api/leave/requests?scope=pending', null, girmaTk);
 check('the stand-in now sees the request', r.list.length === 1 && r.list[0].id === halfReq, r.list);
 check('the stand-in has it in their count', (await call('GET', '/api/counts', null, girmaTk)).approvals === 1, null);
+const beforeOk = await annualBalance(abelTk, NY);
 r = await call('POST', `/api/leave/requests/${halfReq}/decide`, { approve: true }, girmaTk);
-check('the stand-in approves the half day', r.ok && (await call('GET', '/api/leave/balances', null, abelTk)).list.find(x => x.leave_type_id === annual).used === 1.5, r);
+const afterOk = await annualBalance(abelTk, NY);
+check('the stand-in approves the half day: half a day moves from waiting to used in its year', r.ok && afterOk.used === beforeOk.used + 0.5 && afterOk.pending === beforeOk.pending - 0.5, [r, beforeOk, afterOk]);
 check('the supervisor can still decide while handed over', (await call('GET', '/api/approvers', null, saraTk)).names[0] === 'Hana Supervisor', null);
 r = await call('POST', `/api/delegations/${nowDg}/cancel`, {}, girmaTk);
 check('the stand-in cannot end the hand-over themselves', r.status === 403, r);

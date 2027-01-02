@@ -245,6 +245,19 @@ const STATUS_FILTER = {
 };
 export const STATUS_FILTERS = Object.keys(STATUS_FILTER);
 
+// Any stretch of days (the read-only API, /api/v1/attendance): who is covered and their days, worked out exactly as
+// the monthly report does (same people rule, same day rules, nothing saved). people() finds who; daysFor() works out
+// the days for some of them, so a caller can page through a long list without working out everyone.
+export const peopleInRange = (depts, f) => people(depts, f);
+export async function daysFor(emps, from, to) {
+  if (!emps.length) return [];
+  const s = await getSettings();
+  const data = await load(emps, from, to);
+  const out = [];
+  for (const e of emps) out.push({ employee: e, days: await daysOf(e, from, to, data, s) });
+  return out;
+}
+
 // The whole report: one entry per person with the month's figures, and (withDays) every day.
 export async function monthReport(depts, query, { withDays = false } = {}) {
   const month = isMonth(query.month) ? query.month : today().slice(0, 7);

@@ -1,6 +1,7 @@
 import { Component, Suspense, lazy, useEffect, useState } from 'react';
-import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker, ConnectionBanner, ROLE_LABEL, SidebarClock } from './lib.jsx';
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker, ConnectionBanner, ROLE_LABEL, SidebarClock,
+  EMBED, embedToken, endEmbed, tellPortal } from './lib.jsx';
 
 // Each page is its own small download, fetched the first time it is opened, so the first visit on a slow line
 // does not wait for screens the person may never open. A download that fails (a dropped connection) is tried
@@ -27,6 +28,7 @@ const Dashboard = page(() => import('./pages/Dashboard.jsx'));
 const SystemHealth = page(() => import('./pages/Health.jsx'), 'SystemHealth');
 const UserManagement = page(() => import('./pages/Users.jsx'), 'UserManagement');
 const Monitor = page(() => import('./pages/Monitor.jsx'), 'Monitor');
+const ApiKeys = page(() => import('./pages/ApiKeys.jsx'), 'ApiKeys');
 
 // A page that could not be downloaded (no connection, or the system was updated while the page was open) shows a
 // message with a button instead of a blank screen.
@@ -41,7 +43,32 @@ class PageGuard extends Component {
   }
 }
 const PageSkeleton = () => <section className="page wide"><div className="skeleton" /></section>;
-const Waiting = ({ children }) => <main className="page-wait"><Brand /><p role="status">{children}</p></main>;
+const Waiting = ({ children }) => <main className="page-wait">{!EMBED && <Brand />}<p role="status">{children}</p></main>;
+
+// Single sign-on from the HR portal: /sso (new tab) or /embed/sso (inside the portal), with a one-time code after "#".
+// The code is sent once to /auth/sso and removed from the address bar; the server answers with this person's own
+// account and role. React runs effects twice while developing, and the code works only once, hence ssoOnce.
+let ssoOnce = null;
+function SsoLanding({ onDone }) {
+  const [error, setError] = useState(null);
+  const navigate = useNavigate();
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.hash.slice(1)).get('code');
+    ssoOnce ||= code ? api('/auth/sso', { method: 'POST', body: { code } })
+      : Promise.reject(new Error('This sign-in link is not complete. Open Attendance again from the HR portal.'));
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    ssoOnce.then(r => {
+      if (r.token) embedToken.set(r.token); else store.set('signedIn', '1');
+      navigate(r.return_to || '/', { replace: true });
+      onDone();
+    }).catch(e => setError(e.message));
+  }, []);
+  return error ? <Ended title="Could not sign you in">{error}</Ended> : <Waiting>Signing you in…</Waiting>;
+}
+// Inside the portal there is no login screen of our own: the portal signs people in.
+function Ended({ title, children }) {
+  return <main className="page-wait embed-ended"><div><h2>{title}</h2><p>{children}</p></div></main>;
+}
 
 // IT admin sees what HR sees (STAFF) but decides nothing (not in DECIDE); the server enforces the same.
 const TEAM = ['supervisor', 'hr', 'it_admin', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], STAFF = ['hr', 'it_admin', 'admin'];
@@ -66,6 +93,7 @@ const NAV = [
     { to: '/settings', label: 'Settings', icon: 'sliders', roles: STAFF }] },
   { group: 'IT', items: [
     { to: '/users', label: 'User management', icon: 'key', roles: TECH },
+    { to: '/api-keys', label: 'API keys', icon: 'lock', roles: TECH },
     { to: '/monitor', label: 'Monitor', icon: 'monitor', roles: TECH },
     { to: '/health', label: 'System health', icon: 'pulse', roles: TECH, dot: 'health' }] },
 ];
@@ -157,12 +185,25 @@ export default function App() {
       if (e.network && store.get('signedIn')) { setAway(true); setTimeout(() => load(Math.min(wait * 2, 60000)), wait); return; }
       setUser(null); setReady(true);
     });
-  useEffect(() => { load(); }, []);
+  const [ended, setEnded] = useState(null);   // inside the portal: 'expired' or 'logout'
+  // /sso signs in first (SsoLanding), then loads.
+  useEffect(() => { if (location.pathname !== '/sso') load(); }, []);
+  useEffect(() => {
+    if (!EMBED) return;
+    const f = () => { setUser(null); setReady(true); setEnded(e => e || 'expired'); };
+    window.addEventListener('te-embed-ended', f);
+    return () => window.removeEventListener('te-embed-ended', f);
+  }, []);
+  useEffect(() => { if (EMBED && user) tellPortal('te:ready'); }, [user]);
   const loadCounts = () => api('/counts').then(setCounts).catch(() => {});
   useEffect(() => { if (user && !user.must_change_password) loadCounts(); setMenu(false); setMeOpen(false); }, [user, location.pathname]);
   // New notifications arrive while the app is open (reminders run every 10 minutes), so check now and then.
   useEffect(() => { if (!user || user.must_change_password) return; const id = setInterval(loadCounts, 120000); return () => clearInterval(id); }, [user]);
+  if (location.pathname === '/sso' && !user) return <SsoLanding onDone={() => { setEnded(null); load(); }} />;
   if (!ready) return <Waiting>{away ? 'Cannot reach the attendance system yet. Check the internet connection; trying again…' : 'Loading…'}</Waiting>;
+  if (!user && EMBED) return ended === 'logout'
+    ? <Ended title="You are signed out">Open Attendance again from the HR portal to continue.</Ended>
+    : <Ended title="Your attendance session has ended">Open Attendance again from the HR portal to continue.</Ended>;
   if (!user) return <Login onDone={load} />;
   if (user.must_change_password) return <main className="login single"><ChangePassword forced onDone={load} /></main>;
 
@@ -170,8 +211,52 @@ export default function App() {
   const tracked = user.track_attendance !== false;
   const groups = NAV.map(g => ({ ...g, items: g.items.filter(n => (!n.roles || n.roles.includes(user.role)) && !n.notRoles?.includes(user.role) && (!n.personal || tracked)) })).filter(g => g.items.length);
   const can = path => groups.some(g => g.items.some(n => n.to === path));
-  const logout = () => { store.set('signedIn', null); api('/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => setUser(null)); };
+  const logout = EMBED
+    ? () => { setEnded('logout'); api('/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => endEmbed('te:logout')); }
+    : () => { store.set('signedIn', null); api('/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => setUser(null)); };
   const waiting = (counts.notifications || 0) + (counts.approvals || 0);
+  const routes = (
+    <PageGuard at={location.pathname}><Suspense fallback={<PageSkeleton />}>
+    <Routes>
+      <Route path="/" element={TEAM.includes(user.role) ? <Dashboard user={user} /> : tracked ? <Home user={user} onRead={loadCounts} /> : <Navigate to="/notifications" replace />} />
+      {tracked && <Route path="/me" element={<Home user={user} onRead={loadCounts} />} />}
+      <Route path="/notifications" element={<Notifications onRead={loadCounts} />} />
+      {tracked && <Route path="/attendance" element={<MyAttendance />} />}
+      {tracked && <Route path="/leave" element={<MyLeave />} />}
+      {can('/team') && <Route path="/team" element={<TeamToday user={user} />} />}
+      {can('/team') && <Route path="/people/:id" element={<Person />} />}
+      {can('/approvals') && <Route path="/approvals" element={<Approvals user={user} onDone={loadCounts} />} />}
+      {can('/exceptions') && <Route path="/exceptions" element={<Exceptions user={user} />} />}
+      {can('/employees') && <Route path="/employees" element={<Employees user={user} />} />}
+      {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
+      {can('/reports') && <Route path="/reports" element={<Reports user={user} />} />}
+      {can('/settings') && <Route path="/settings" element={<Settings user={user} />} />}
+      {can('/health') && <Route path="/health" element={<SystemHealth />} />}
+      {can('/users') && <Route path="/users" element={<UserManagement />} />}
+      {can('/monitor') && <Route path="/monitor" element={<Monitor />} />}
+      {can('/api-keys') && <Route path="/api-keys" element={<ApiKeys />} />}
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+    </Suspense></PageGuard>
+  );
+
+  // Inside the HR portal: no sidebar and no logo (the portal has its own); one compact menu row that scrolls
+  // sideways on a narrow screen, the person's name, the light/dark switch and Log out.
+  if (EMBED) return (
+    <div className="shell embed">
+      <header className="embed-bar">
+        <nav className="embed-nav" aria-label="Attendance">
+          {groups.flatMap(g => g.items).map(n => <NavLink key={n.to + n.label} to={n.to} end={n.to === '/'}><Icon name={n.icon} />{t(n.label)}{counts[n.count] > 0 && <span className="count">{counts[n.count]}</span>}</NavLink>)}
+        </nav>
+        <span className="embed-tools">
+          <span className="embed-who" title={user.full_name}>{user.full_name}<small>{t(ROLE_LABEL[user.role] || user.role)}</small></span>
+          <ThemeToggle />
+          <button className="icon" onClick={logout} aria-label={t('Log out')} title={t('Log out')}><Icon name="logout" /></button>
+        </span>
+      </header>
+      <main><ConnectionBanner />{routes}</main>
+    </div>
+  );
   return (
     <div className="shell">
       <header className="topbar">
@@ -208,27 +293,7 @@ export default function App() {
       </aside>
       <main>
         <ConnectionBanner />
-        <PageGuard at={location.pathname}><Suspense fallback={<PageSkeleton />}>
-        <Routes>
-          <Route path="/" element={TEAM.includes(user.role) ? <Dashboard user={user} /> : tracked ? <Home user={user} onRead={loadCounts} /> : <Navigate to="/notifications" replace />} />
-          {tracked && <Route path="/me" element={<Home user={user} onRead={loadCounts} />} />}
-          <Route path="/notifications" element={<Notifications onRead={loadCounts} />} />
-          {tracked && <Route path="/attendance" element={<MyAttendance />} />}
-          {tracked && <Route path="/leave" element={<MyLeave />} />}
-          {can('/team') && <Route path="/team" element={<TeamToday user={user} />} />}
-          {can('/team') && <Route path="/people/:id" element={<Person />} />}
-          {can('/approvals') && <Route path="/approvals" element={<Approvals user={user} onDone={loadCounts} />} />}
-          {can('/exceptions') && <Route path="/exceptions" element={<Exceptions user={user} />} />}
-          {can('/employees') && <Route path="/employees" element={<Employees user={user} />} />}
-          {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
-          {can('/reports') && <Route path="/reports" element={<Reports user={user} />} />}
-          {can('/settings') && <Route path="/settings" element={<Settings user={user} />} />}
-          {can('/health') && <Route path="/health" element={<SystemHealth />} />}
-          {can('/users') && <Route path="/users" element={<UserManagement />} />}
-          {can('/monitor') && <Route path="/monitor" element={<Monitor />} />}
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-        </Suspense></PageGuard>
+        {routes}
       </main>
       {password && <Modal title={t('Change password')} onClose={() => setPassword(false)}><ChangePassword onDone={() => setPassword(false)} /></Modal>}
     </div>
