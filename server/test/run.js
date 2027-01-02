@@ -29,6 +29,8 @@ for (const file of files) {
   const standalone = /^\/\/ standalone/.test(readFileSync(here('./' + file), 'utf8'));
   const env = { DATABASE_URL: dbUrl(TEST_DB), PORT, BASE: `http://localhost:${PORT}`, NO_SCHEDULER: '1',
     ADMIN_PASSWORD: 'ChangeMe123', JWT_SECRET: 'test-secret-used-only-by-the-automated-tests', NODE_ENV: 'test', BACKUP_DIR: '', TRUST_PROXY: '1' };
+  // FAKE_NOW: run as if it were that moment (test/fake-clock.mjs), in the test server and in the test alike.
+  if (process.env.FAKE_NOW) env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ''} --import=${new URL('./fake-clock.mjs', import.meta.url).href}`.trim();
   if (standalone) { if (await exit(run('test/' + file, env))) failed++; continue; }
 
   await admin(`DROP DATABASE IF EXISTS ${TEST_DB} WITH (FORCE)`);
